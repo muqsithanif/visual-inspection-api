@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Model files are not redistributed here.
+# - the demo detector is fine-tuned on VisDrone (academic-use terms)
+# - starter models are fetched with scripts/get_model.py
+models/*.onnx
+models/*.pt
+
+.env
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

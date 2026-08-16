@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual Inspection</title>
+<style>
+  :root {
+    --bg:#0f1419; --panel:#171d24; --line:#232c36;
+    --text:#e4e9ef; --dim:#7d8b9a; --accent:#3d7dd8;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:24px;
+    font:14px/1.55 "Segoe UI", system-ui, sans-serif;
+    background:var(--bg); color:var(--text);
+  }
+  .wrap { max-width:1120px; margin:0 auto; }
+  header { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  h1 { font-size:20px; margin:0; letter-spacing:.3px; }
+  .sub { color:var(--dim); font-size:13px; }
+  #model { margin-left:auto; font-size:12px; color:var(--dim); }
+
+  #drop {
+    margin-top:18px; padding:38px 20px; text-align:center;
+    border:1.5px dashed var(--line); border-radius:10px;
+    background:var(--panel); cursor:pointer; transition:.15s;
+  }
+  #drop:hover, #drop.over { border-color:var(--accent); background:#19212b; }
+  #drop strong { color:var(--accent); }
+  #drop p { margin:6px 0 0; color:var(--dim); font-size:12.5px; }
+
+  .controls {
+    display:flex; gap:26px; align-items:center; flex-wrap:wrap;
+    margin-top:16px; padding:14px 16px;
+    background:var(--panel); border:1px solid var(--line); border-radius:8px;
+  }
+  .ctrl { display:flex; align-items:center; gap:10px; font-size:13px; }
+  .ctrl label { color:var(--dim); }
+  input[type=range] { width:130px; accent-color:var(--accent); }
+  .ctrl output { font-variant-numeric:tabular-nums; min-width:34px; }
+
+  .cols { display:grid; gap:16px; margin-top:16px; grid-template-columns:1fr; }
+  @media (min-width:900px) { .cols { grid-template-columns:1.4fr 1fr; } }
+
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .panel h2 { font-size:11px; text-transform:uppercase; letter-spacing:.07em;
+              color:var(--dim); margin:0 0 10px; }
+  img#out { width:100%; border-radius:6px; display:block; }
+
+  .stats { display:flex; gap:20px; flex-wrap:wrap; margin-bottom:12px; }
+  .stat .k { font-size:11px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
+  .stat .v { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
+
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; font-weight:500; font-size:11px; color:var(--dim);
+       text-transform:uppercase; letter-spacing:.05em;
+       padding:5px 8px; border-bottom:1px solid var(--line); }
+  td { padding:6px 8px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  tr:last-child td { border-bottom:none; }
+  .swatch { width:9px; height:9px; border-radius:2px; display:inline-block; margin-right:7px; }
+  .muted { color:var(--dim); }
+  .err { color:#f85149; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>Visual Inspection</h1>
+    <span class="sub">object detection over ONNX Runtime</span>
+    <span id="model">loading model…</span>
+  </header>
+
+  <div id="drop">
+    <strong>Drop an image here</strong> or click to choose
+    <p>JPEG or PNG · processed locally by the service, nothing leaves your machine</p>
+    <input type="file" id="file" accept="image/*" hidden>
+  </div>
+
+  <div class="controls">
+    <div class="ctrl">
+      <label for="conf">Confidence</label>
+      <input type="range" id="conf" min="0.05" max="0.95" step="0.05" value="0.25">
+      <output id="confV">0.25</output>
+    </div>
+    <div class="ctrl">
+      <label for="iou">IoU</label>
+      <input type="range" id="iou" min="0.1" max="0.9" step="0.05" value="0.45">
+      <output id="iouV">0.45</output>
+    </div>
+    <div class="ctrl muted" id="hint">adjust and the image re-runs</div>
+  </div>
+
+  <div class="cols">
+    <div class="panel">
+      <h2>Result</h2>
+      <div id="imgWrap" class="muted">no image yet</div>
+    </div>
+    <div class="panel">
+      <h2>Detections</h2>
+      <div class="stats" id="stats"></div>
+      <div id="list" class="muted">—</div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// Must match PALETTE in app/render.py so the table swatches agree with the
+// boxes drawn on the image.
+const PALETTE = ['#4287f5','#2ecc71','#e74c3c','#f1c40f','#9b59b6','#1abc9c','#e67e22','#34495e'];
+const colour = id => PALETTE[id % PALETTE.length];
+
+const el = id => document.getElementById(id);
+let current = null;
+
+for (const [slider, out] of [['conf','confV'], ['iou','iouV']]) {
+  el(slider).addEventListener('input', e => {
+    el(out).textContent = Number(e.target.value).toFixed(2);
+  });
+  el(slider).addEventListener('change', () => current && run(current));
+}
+
+el('drop').addEventListener('click', () => el('file').click());
+el('file').addEventListener('change', e => e.target.files[0] && run(e.target.files[0]));
+
+for (const ev of ['dragenter','dragover']) {
+  el('drop').addEventListener(ev, e => { e.preventDefault(); el('drop').classList.add('over'); });
+}
+for (const ev of ['dragleave','drop']) {
+  el('drop').addEventListener(ev, e => { e.preventDefault(); el('drop').classList.remove('over'); });
+}
+el('drop').addEventListener('drop', e => {
+  const f = e.dataTransfer.files[0];
+  if (f) run(f);
+});
+
+async function run(file) {
+  current = file;
+  const conf = el('conf').value, iou = el('iou').value;
+  const qs = `confidence=${conf}&iou=${iou}`;
+  el('hint').textContent = 'running…';
+
+  try {
+    const body = new FormData(); body.append('file', file);
+    const body2 = new FormData(); body2.append('file', file);
+
+    const [json, blob] = await Promise.all([
+      fetch(`/api/detect?${qs}`, {method:'POST', body}).then(r => {
+        if (!r.ok) throw new Error(`detect failed (${r.status})`);
+        return r.json();
+      }),
+      fetch(`/api/detect/image?${qs}`, {method:'POST', body: body2}).then(r => r.blob()),
+    ]);
+
+    el('imgWrap').innerHTML = `<img id="out" alt="annotated result">`;
+    el('out').src = URL.createObjectURL(blob);
+
+    el('stats').innerHTML = `
+      <div class="stat"><div class="k">Objects</div><div class="v">${json.count}</div></div>
+      <div class="stat"><div class="k">Inference</div><div class="v">${json.timing_ms.inference}<span class="sub"> ms</span></div></div>
+      <div class="stat"><div class="k">Image</div><div class="v">${json.image.width}<span class="sub">×${json.image.height}</span></div></div>`;
+
+    el('list').innerHTML = json.count === 0
+      ? '<span class="muted">nothing above the confidence threshold</span>'
+      : `<table>
+           <thead><tr><th>Class</th><th>Conf.</th><th>Box (x, y, w × h)</th></tr></thead>
+           <tbody>${json.detections.map(d => `
+             <tr>
+               <td><span class="swatch" style="background:${colour(d.class_id)}"></span>${d.label}</td>
+               <td>${d.confidence.toFixed(3)}</td>
+               <td class="muted">${d.box.x1.toFixed(0)}, ${d.box.y1.toFixed(0)} · ${d.box.width.toFixed(0)}×${d.box.height.toFixed(0)}</td>
+             </tr>`).join('')}
+           </tbody>
+         </table>`;
+
+    el('hint').textContent = `${Object.entries(json.counts_by_class).map(([k,v]) => `${v} ${k}`).join(' · ') || 'no objects'}`;
+  } catch (err) {
+    el('hint').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+}
+
+fetch('/api/model').then(r => r.json()).then(m => {
+  el('model').textContent = `${m.model} · ${m.layout} · ${m.classes.join(', ')}`;
+}).catch(() => { el('model').innerHTML = '<span class="err">model not loaded</span>'; });
+</script>
+</body>
+</html>

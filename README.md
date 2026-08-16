@@ -1,46 +1,46 @@
 # Visual Inspection API
 
-Serves an ONNX object detector over HTTP. Upload an image, get detections as JSON or as an annotated picture, with confidence and IoU adjustable per request.
+Serves an ONNX object detector over HTTP. Upload an image and receive detections as JSON or as an annotated picture, with confidence and IoU thresholds adjustable per request.
 
-Works with **any** YOLO-style ONNX export — it detects the output layout, and reads class names from the model's own metadata.
+The service accepts any YOLO-style ONNX export. It identifies the output layout at load time and reads class names from the model's own metadata.
 
 ![Detections on aerial imagery](samples/demo.jpg)
 
-*Aerial frame at confidence 0.45 — 40 vehicles, 315 ms on CPU. Source photo by Situus55, [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Wolapark_dron.jpg).*
+*Aerial frame at confidence 0.45: 40 vehicles, 315 ms on CPU. Source photo by Situus55, [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Wolapark_dron.jpg).*
 
 ---
 
-## The runtime has no training framework in it
+## The runtime carries no training framework
 
-Dependencies are `onnxruntime`, `numpy`, and `opencv` — nothing else. That is a deliberate choice with two payoffs:
+Runtime dependencies are `onnxruntime`, `numpy`, and `opencv`. That choice pays off twice:
 
-- **A small serving image.** Nothing drags in a multi-gigabyte training stack.
-- **A clean licence.** Ultralytics is AGPL-3.0. It is needed only by the optional `scripts/get_model.py`, so it never reaches anything you deploy.
+- **A small serving image.** No multi-gigabyte training stack is pulled in.
+- **A clean licence.** Ultralytics is AGPL-3.0. Only the optional `scripts/get_model.py` imports it, so it stays out of anything you deploy.
 
-The cost is that box decoding and NMS are implemented here rather than imported. That code is in `app/postprocess.py` and is the most interesting part of the repo.
+The cost is that box decoding and non-maximum suppression are implemented here rather than imported. That code sits in `app/postprocess.py` and is the most substantial part of the repository.
 
 ---
 
-## Two export layouts, detected automatically
+## Two export layouts, identified at load time
 
-| Layout | Output shape | What it means |
+| Layout | Output shape | Meaning |
 |---|---|---|
 | **End-to-end** | `(1, N, 6)` | NMS ran inside the graph. Each row is already `x1 y1 x2 y2 score class` |
-| **Classic** | `(1, 4+nc, A)` | Raw anchors in `cx cy w h` plus per-class scores, no suppression |
+| **Classic** | `(1, 4+nc, A)` | Raw anchors in `cx cy w h` plus per-class scores, without suppression |
 
-The classic path is where the work is. Every anchor overlapping an object fires, so one car produces a cluster of nearly identical boxes; NMS keeps the most confident and drops the rest.
+The classic path requires the postprocessing work. Every anchor overlapping an object fires, so a single car produces a cluster of near-identical boxes. NMS keeps the most confident box and drops the remainder.
 
-**Suppression runs per class, not across all boxes.** Run it jointly and a car parked inside a bus deletes the bus — a real object thrown away as a duplicate.
+Suppression runs per class rather than across all boxes. Applied jointly, a car parked inside a bus deletes the bus, discarding a real object as a duplicate.
 
 ---
 
 ## Letterboxing, and the bug it invites
 
-Detectors want a fixed square input; photographs are not square. Stretching them distorts objects, so the image is scaled by one factor and padded to fill the rest.
+Detectors expect a fixed square input and photographs are rarely square. Stretching distorts objects, so the image is scaled by a single factor and padded to fill the remaining area.
 
-The half that goes wrong is the inverse. Boxes come back in the padded 640×640 frame, and unless the padding is subtracted **before** dividing by the scale, every box lands slightly off — enough to look almost right, which is the worst kind of wrong.
+The inverse transform is where implementations go wrong. Boxes return in the padded 640×640 frame, and the padding must be subtracted before dividing by the scale factor. Reversing that order shifts every box by a small amount, producing output that looks close to correct.
 
-`tests/test_letterbox.py` covers this directly, including a test that fails if someone "simplifies" the padding step away.
+`tests/test_letterbox.py` covers this case, including a test that fails if a later reader removes the padding step as redundant.
 
 ---
 
@@ -60,7 +60,7 @@ MODEL_PATH=models/starter.onnx uvicorn app.main:app --reload
 
 Open <http://127.0.0.1:8000> and drop in an image.
 
-To serve your own detector, put any ONNX export in `models/` and point `MODEL_PATH` at it. Class names come from the model metadata, so nothing else changes.
+To serve a different detector, place any ONNX export in `models/` and point `MODEL_PATH` at it. Class names come from the model metadata, so no other change is needed.
 
 ---
 
@@ -89,24 +89,24 @@ curl -X POST "localhost:8000/api/detect?confidence=0.4" \
 pytest -q
 ```
 
-34 tests. The ones worth reading target the failure modes rather than the getters:
+34 tests, targeting failure modes rather than accessors:
 
-- **Letterbox** — boxes map back onto the original frame; skipping the padding step is caught explicitly; detections past the edge are clipped rather than returned negative
-- **NMS** — a cluster of overlapping anchors collapses to one; genuinely separate objects both survive; suppression is per class so an object inside another object is not deleted; zero-area boxes do not divide by zero
-- **Decoding** — centre-form `cx cy w h` converts to corners correctly; nothing below threshold survives
-- **API** — a non-image upload is rejected rather than crashing the decoder; raising confidence never *adds* detections; the annotated image comes back the same size as the input
+- **Letterbox.** Boxes map back onto the original frame; omitting the padding step is caught explicitly; detections past the edge are clipped rather than returned as negative coordinates
+- **NMS.** A cluster of overlapping anchors collapses to one box; two separate objects both survive; suppression runs per class so an object inside another object is preserved; zero-area boxes do not divide by zero
+- **Decoding.** Centre-form `cx cy w h` converts to corners correctly; nothing below threshold survives
+- **API.** A non-image upload is rejected rather than crashing the decoder; raising the confidence threshold cannot add detections; the annotated image returns at the input dimensions
 
-API tests skip themselves when no model is present, so a fresh clone reports honestly instead of failing for the wrong reason.
+API tests skip themselves when no model is present, so a fresh clone reports the true reason rather than failing on a missing file.
 
 ---
 
 ## Known limits
 
-**Detection count is capped by the export.** An end-to-end model carries its `max_det` inside the graph — 300 for the model in the demo above. On a dense scene at a low threshold it saturates, and the true count is higher than the number returned. Raising the ceiling means re-exporting, not changing this service.
+**Detection count is capped by the export.** An end-to-end model carries `max_det` inside the graph, set to 300 for the model in the demo above. On a dense scene at a low threshold the output saturates and the true object count exceeds the number returned. Raising that ceiling requires re-exporting the model rather than changing this service.
 
-**Timing is per request on CPU** with no batching and no warm-up amortisation. It is a usable figure for a single-image workflow, not a throughput benchmark.
+**Timing is measured per request on CPU,** without batching and without amortising warm-up. The figure describes a single-image workflow and does not represent throughput.
 
-**No authentication and no rate limiting.** Anything public-facing needs both, plus a size limit tighter than the 12 MB default.
+**No authentication and no rate limiting.** A public-facing deployment needs both, together with a size limit tighter than the 12 MB default.
 
 ---
 
